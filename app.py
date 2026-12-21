@@ -23,7 +23,11 @@ import datetime as dt
 import html
 
 import altair as alt
-import plotly.graph_objects as go
+import io
+import json
+import pathlib
+import re
+import zipfile
 import pandas as pd
 import requests
 import streamlit as st
@@ -65,7 +69,11 @@ REGIONS = list(REGION_CODES)
 REGION_ICON = {"Europa": "🏰", "Artimieji Rytai": "🕌", "Vidurinė Azija": "🐪", "Azija": "🏯",
                "Afrika": "🦁", "Šiaurės Amerika": "🗽", "Pietų Amerika": "🌴", "Okeanija": "🏝️"}
 
+ENABLE_OMIO = False    # Omio traukiniai / autobusai – išjungta
+ENABLE_IGNAV = False   # Ignav tikros kainos – išjungta
+
 ANYWHERE = "🌍  Bet kur"
+VIEW_COUNTRY = "🏳️  Šalis"
 VIEW_ANY = "🌍  Bet kur pigiausiai"
 VIEW_DEST = "🎯  Konkreti kryptis"
 SORTS = {"cheap": "💰 Pigiausi", "best": "⭐ Geriausi", "fast": "⚡ Greičiausi"}
@@ -178,7 +186,7 @@ section[data-testid="stSidebar"] div[data-baseweb="input"] input {
     box-shadow: 0 0 0 3px rgba(20,120,255,0.15); }
 
 /* Visi „čipų“ mygtukai (kelionės tipas, laikotarpis, regionai, rikiavimas) */
-.st-key-trip button, .st-key-preset button, .st-key-regions button, .st-key-sort button,
+.st-key-trip button, .st-key-preset button, .st-key-regions button, .st-key-sort button, .st-key-map_scope button,
 .st-key-f_stops button, .st-key-f_weekdays button, [class*="st-key-everywhere"] button {
     border-radius: 999px !important; border: 1.5px solid #dbe7f5 !important; background: #ffffff !important;
     color: #0b3f77 !important; font-weight: 800 !important; min-height: 36px;
@@ -202,6 +210,9 @@ section[data-testid="stSidebar"] div[data-baseweb="input"] input {
 .st-key-everywhere_on button * { color: #fff !important; }
 [class*="st-key-everywhere"] button { white-space: nowrap; min-height: 36px !important; }
 .st-key-trip button { white-space: nowrap; }
+.st-key-map_scope button:is([aria-checked="true"],[aria-pressed="true"],[data-selected="true"]) {
+    background: #061b34 !important; border-color: #061b34 !important; color: #fff !important; }
+.st-key-map_scope button:is([aria-checked="true"],[aria-pressed="true"],[data-selected="true"]) * { color: #fff !important; }
 .st-key-sort button { min-height: 52px !important; padding: 0 24px !important; font-size: 15px !important; }
 
 /* „Visur“ žymė – kai nepasirinktas joks regionas */
@@ -298,7 +309,7 @@ a.deal-card:hover .deal-cta div { background: linear-gradient(135deg, #1478ff, #
 .insight-scale { display: flex; justify-content: space-between; color: #5b6b82; font-size: 12px; font-weight: 700; }
 
 /* Žemėlapis */
-.st-key-map, [data-testid="stPlotlyChart"] { border-radius: 18px; overflow: hidden; border: 1px solid #dbe7f5;
+.st-key-map [data-testid="stVegaLiteChart"], .st-key-map { border-radius: 18px; overflow: hidden; border: 1px solid #dbe7f5;
     box-shadow: 0 10px 28px rgba(8,44,84,0.08); }
 .map-legend { display: flex; flex-wrap: wrap; gap: 14px; color: #34435a; font-size: 13px; font-weight: 700; margin: 0 0 10px 0; }
 .map-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px;
@@ -309,6 +320,60 @@ a.deal-card:hover .deal-cta div { background: linear-gradient(135deg, #1478ff, #
 [data-testid="stVegaLiteChart"], [data-testid="stArrowVegaLiteChart"] {
     background: #fff; border: 1px solid #dbe7f5; border-radius: 16px; padding: 14px;
     box-shadow: 0 10px 28px rgba(8,44,84,0.06);
+}
+
+.st-key-city_pick button { border-radius: 999px !important; border: 1.5px solid #dbe7f5 !important; background: #fff !important;
+    color: #0b3f77 !important; font-weight: 800 !important; }
+.st-key-city_pick button:hover { border-color: #1478ff !important; background: #f2f8ff !important; }
+[class*="st-key-everywhere"] button { white-space: nowrap; }
+
+/* ================= TELEFONAS ================= */
+@media (max-width: 700px) {
+    .block-container { padding: 3rem 0.7rem 2rem 0.7rem !important; }
+    .st-key-topbar { padding: 8px 10px; border-radius: 14px; }
+    .st-key-topbar [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; gap: 6px !important; }
+    .st-key-topbar [data-testid="stColumn"]:first-child { flex: 1 0 100% !important; width: 100% !important; }
+    .st-key-topbar [data-testid="stColumn"]:not(:first-child) { flex: 1 1 40% !important; width: auto !important; min-width: 0 !important; }
+    .st-key-topbar .brand { font-size: 18px; }
+    .brand-icon { width: 32px; height: 32px; font-size: 17px; }
+    .hero-card { padding: 16px 16px 14px 16px; border-radius: 18px 18px 0 0; }
+    .hero-icon { width: 40px; height: 40px; font-size: 21px; border-radius: 12px; }
+    .hero-title, h1.hero-title, .hero-title * { font-size: 21px !important; }
+    .hero-text { font-size: 13px; }
+    .st-key-searchbar { padding: 12px 12px 14px 12px; border-radius: 0 0 18px 18px; }
+    .st-key-preset button, .st-key-regions button, .st-key-trip button, .st-key-city_pick button {
+        min-height: 32px !important; padding: 0 10px !important; font-size: 13px !important; }
+    /* mygtukų grupės telefone keliasi į kitą eilutę, o ne nusikerpa */
+    .st-key-preset [data-testid="stButtonGroup"] > div, .st-key-regions [data-testid="stButtonGroup"] > div,
+    .st-key-city_pick [data-testid="stButtonGroup"] > div, .st-key-f_weekdays [data-testid="stButtonGroup"] > div {
+        flex-wrap: wrap !important; overflow: visible !important; row-gap: 6px; }
+
+    /* Filtrai – viena slenkama eilutė, kaip Google Flights programėlėje */
+    .st-key-filterbar { padding: 8px; border-radius: 14px; }
+    .st-key-filterbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; overflow-x: auto; gap: 8px !important;
+        padding-bottom: 4px; scrollbar-width: none; }
+    .st-key-filterbar [data-testid="stHorizontalBlock"]::-webkit-scrollbar { display: none; }
+    .st-key-filterbar [data-testid="stColumn"] { flex: 0 0 auto !important; width: auto !important; min-width: max-content !important; }
+
+    .st-key-sort [data-testid="stButtonGroup"] > div { flex-wrap: nowrap !important; width: 100%; gap: 6px; }
+    .st-key-sort button { flex: 1 1 0 !important; min-width: 0 !important; min-height: 48px !important; padding: 4px 6px !important;
+        font-size: 12.5px !important; white-space: normal !important; line-height: 1.2 !important; }
+    .st-key-sort button p { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
+
+    .section-title { font-size: 18px; margin-top: 22px; }
+    .section-sub { font-size: 13px; }
+    .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kpi-card { padding: 12px 12px; border-radius: 14px; }
+    .kpi-label { font-size: 10px; }
+    .kpi-value { font-size: 18px; }
+    .kpi-sub { font-size: 12px; }
+    .region-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .region-price { font-size: 19px; }
+    .deal-grid { grid-template-columns: 1fr; gap: 18px; }
+    a.deal-card { padding: 18px 14px 12px 14px; }
+    .deal-price { font-size: 28px; }
+    .map-legend { font-size: 12px; gap: 8px; }
+    .insight { padding: 14px; }
 }
 </style>
 """
@@ -356,7 +421,7 @@ def fetch_prices(token, origin, destination, month, one_way, direct, currency, u
 
 
 @st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
-def load_places() -> tuple[dict, dict]:
+def load_places() -> tuple[dict, dict, dict]:
     """Kodas -> (pavadinimas, šalis, šalies kodas, platuma, ilguma); „Miestas, Šalis (KOD)“ -> kodas."""
     places: dict[str, tuple] = {}
     cities: dict[str, str] = {}
@@ -366,7 +431,7 @@ def load_places() -> tuple[dict, dict]:
         airports_js = requests.get(f"{API}/data/en/airports.json", timeout=25).json()
         cities_js = requests.get(f"{API}/data/en/cities.json", timeout=25).json()
     except (requests.RequestException, ValueError, KeyError):
-        return places, cities
+        return places, cities, {}
     for kind, items in (("airports", airports_js), ("cities", cities_js)):  # miestai perrašo oro uostus
         for p in items:
             name = p.get("name") or (p.get("name_translations") or {}).get("en")
@@ -377,7 +442,14 @@ def load_places() -> tuple[dict, dict]:
             places[p["code"]] = (name, countries.get(cc, cc), cc, co.get("lat"), co.get("lon"))
             if kind == "cities" and p.get("has_flightable_airport", True):
                 cities[f"{name}, {countries.get(cc, cc)} ({p['code']})"] = p["code"]
-    return places, dict(sorted(cities.items()))
+    by_cc = {}
+    for code, (name, country, cc, *_rest) in places.items():
+        if cc and country:
+            by_cc[cc] = country
+    flightable = {places[c][2] for c in cities.values() if c in places}
+    # Pavadinimas pirmas – tada įvedus „Spain“ pirmiausia pasiūloma visa šalis, o ne „Madrid, Spain“
+    country_opts = {f"{by_cc[cc]} · visa šalis {flag(cc)}": cc for cc in flightable if cc in by_cc}
+    return places, dict(sorted(cities.items())), dict(sorted(country_opts.items()))
 
 
 # ============================================================
@@ -456,12 +528,25 @@ def _clear_preset():
 
 def _dest_changed():
     # Tuščias „Į kur“ = „Bet kur“ (kaip Skyscanner: „Bet kur“ yra viena iš krypčių)
+    st.session_state.pop("back_country", None)
     if st.session_state.get("dest_sb") is None:
         st.session_state["dest_sb"] = ANYWHERE
 
 
 def _go_anywhere():
     st.session_state["dest_sb"] = ANYWHERE
+
+
+def _open_city():
+    code = st.session_state.get("city_pick")
+    if code and code in city_label:
+        st.session_state["back_country"] = st.session_state.get("dest_sb")
+        st.session_state["dest_sb"] = city_label[code]
+    st.session_state["city_pick"] = None
+
+
+def _back_to_country():
+    st.session_state["dest_sb"] = st.session_state.pop("back_country", ANYWHERE)
 
 
 def _all_regions():
@@ -587,7 +672,7 @@ def deal_level(nuolaida) -> str:
     return "great" if nuolaida >= GREAT_DEAL else "good" if nuolaida >= GOOD_DEAL else ""
 
 
-def deal_cards(df, currency, one_way, by_date=False):
+def deal_cards(df, currency, one_way, by_date=False, home=None, omio=None):
     cards = []
     for _, r in df.iterrows():
         if one_way or pd.isna(r["gr"]):
@@ -600,6 +685,11 @@ def deal_cards(df, currency, one_way, by_date=False):
             tags.append(f'<span class="tag">⏱ {hours(r["trukme"])}</span>')
         if isinstance(r["airline"], str) and r["airline"]:
             tags.append(f'<span class="tag">{esc(r["airline"])}</span>')
+        if home and omio is not None and r["origin"] != home:
+            g = omio_price(omio, places.get(home, ("",))[0], places.get(r["origin"], ("",))[0])
+            if g is not None:
+                tags.append(f'<span class="tag" style="background:#f3e8ff;color:#6b21a8">'
+                            f'🚌 + {g["nuo"]:.0f} {esc(g["valiuta"])} iki {esc(g["i"])}</span>')
         lvl = deal_level(r["nuolaida"])
         badge, usual = "", ""
         if lvl:
@@ -699,6 +789,24 @@ def month_chart(df, currency):
     st.altair_chart((bars + text).properties(height=280).configure_view(stroke=None), width="stretch")
 
 
+def city_chart(best, currency):
+    d = best.sort_values("price").head(20)[["miestas", "price", "nuolaida"]].copy()
+    d["spalva"] = d["nuolaida"].map(lambda n: LEVEL_COLOR[deal_level(n)])
+    d["zyme"] = d["price"].map(lambda v: f"{v:,.0f}".replace(",", " "))
+    base = alt.Chart(d).encode(y=alt.Y("miestas:N", sort=list(d["miestas"]), title=None,
+                                       axis=alt.Axis(labelFontWeight="bold", labelColor="#071f3d", labelLimit=140)))
+    xmax = float(d["price"].max()) * 1.18
+    bars = base.mark_bar(cornerRadiusTopRight=8, cornerRadiusBottomRight=8).encode(
+        x=alt.X("price:Q", title=None, scale=alt.Scale(domain=[0, xmax]), axis=alt.Axis(labels=False, ticks=False,
+                                                                                         grid=False, domain=False)),
+        color=alt.Color("spalva:N", scale=None),
+        tooltip=[alt.Tooltip("miestas:N", title="Miestas"), alt.Tooltip("price:Q", title="Kaina", format=".0f")])
+    text = base.mark_text(align="left", dx=6, fontWeight="bold", fontSize=13, color="#071f3d").encode(
+        x="price:Q", text="zyme:N")
+    st.altair_chart((bars + text).properties(height=alt.Step(36)).configure_view(stroke=None)
+                    .configure_scale(bandPaddingInner=0.25), width="stretch")
+
+
 def price_calendar(df, currency, start, end):
     """Skyscanner „Whole month“ stiliaus kalendorius: kiekvienos dienos pigiausia kaina."""
     d = df.groupby(df["isv"].dt.normalize())["price"].min().reset_index()
@@ -713,117 +821,154 @@ def price_calendar(df, currency, start, end):
     lo, hi = d["Kaina"].min(), d["Kaina"].max()
     if pd.isna(lo):
         return
-    color = alt.Color("Kaina:Q", scale=alt.Scale(domain=[lo, (lo + hi) / 2, hi],
-                                                range=["#22c55e", "#facc15", "#ef4444"]),
-                      legend=alt.Legend(title=f"Kaina, {currency.upper()}", orient="bottom",
-                                        gradientLength=320, direction="horizontal"))
-    charts = []
-    for m in dict.fromkeys(d["Mėnuo"]):
-        base = alt.Chart(d[d["Mėnuo"] == m]).encode(
-            x=alt.X("Diena:N", sort=WEEKDAYS, title=None, scale=alt.Scale(domain=WEEKDAYS),
-                    axis=alt.Axis(orient="top", labelAngle=0, ticks=False, domain=False,
-                                  labelFontWeight="bold", labelColor="#5b6b82", labelPadding=6)),
-            y=alt.Y("Savaitė:O", axis=None, scale=alt.Scale(domain=list(range(6)))),
-        )
-        bg = base.mark_rect(cornerRadius=8, color="#eef2f7", stroke="#ffffff", strokeWidth=3)
-        fill = base.mark_rect(cornerRadius=8, stroke="#ffffff", strokeWidth=3).encode(
-            color=color, tooltip=[alt.Tooltip("Data:T", format="%Y-%m-%d"), alt.Tooltip("Kaina:Q", format=".0f")]
-        ).transform_filter("isValid(datum.Kaina)")
-        nr = base.mark_text(dy=-10, fontSize=11, color="#34435a").encode(text="Nr:Q")
-        price = base.mark_text(dy=8, fontSize=13, fontWeight="bold", color="#071f3d").encode(text="Kainos tekstas:N")
-        charts.append(alt.layer(bg, fill, nr, price).properties(
-            width=300, height=250,
-            title=alt.TitleParams(m, fontSize=16, fontWeight="bold", color="#071f3d", anchor="start")))
-    rows = [alt.hconcat(*charts[i:i + 3], spacing=28) for i in range(0, len(charts), 3)]
-    st.altair_chart(alt.vconcat(*rows, spacing=24).resolve_scale(color="shared").configure_view(stroke=None))
+    color = alt.Color("Kaina:Q", legend=None, scale=alt.Scale(domain=[lo, (lo + hi) / 2, hi],
+                                                             range=["#22c55e", "#facc15", "#ef4444"]))
+    months_ = list(dict.fromkeys(d["Mėnuo"]))
+    for i in range(0, len(months_), 3):
+        cols = st.columns(3)
+        for col, m in zip(cols, months_[i:i + 3]):
+            base = alt.Chart(d[d["Mėnuo"] == m]).encode(
+                x=alt.X("Diena:N", sort=WEEKDAYS, title=None, scale=alt.Scale(domain=WEEKDAYS),
+                        axis=alt.Axis(orient="top", labelAngle=0, ticks=False, domain=False,
+                                      labelFontWeight="bold", labelColor="#5b6b82", labelPadding=4)),
+                y=alt.Y("Savaitė:O", axis=None, scale=alt.Scale(domain=list(range(6)))),
+            )
+            bg = base.mark_rect(cornerRadius=7, color="#eef2f7", stroke="#ffffff", strokeWidth=3)
+            fill = base.mark_rect(cornerRadius=7, stroke="#ffffff", strokeWidth=3).encode(
+                color=color, tooltip=[alt.Tooltip("Data:T", format="%Y-%m-%d"), alt.Tooltip("Kaina:Q", format=".0f")]
+            ).transform_filter("isValid(datum.Kaina)")
+            nr = base.mark_text(dy=-9, fontSize=10, color="#34435a").encode(text="Nr:Q")
+            price = base.mark_text(dy=7, fontSize=12, fontWeight="bold", color="#071f3d").encode(text="Kainos tekstas:N")
+            chart = alt.layer(bg, fill, nr, price).properties(
+                width="container", height=230,
+                title=alt.TitleParams(m, fontSize=15, fontWeight="bold", color="#071f3d", anchor="start"),
+            ).configure_view(stroke=None)
+            with col:
+                st.altair_chart(chart, width="stretch")
+    st.markdown(
+        f'<div class="map-legend" style="margin-top:4px"><span>Pigu</span>'
+        f'<span style="display:inline-block;width:180px;height:10px;border-radius:999px;'
+        f'background:linear-gradient(90deg,#22c55e,#facc15,#ef4444)"></span><span>Brangu</span>'
+        f'<span style="color:#5b6b82">{lo:.0f} – {hi:.0f} {esc(currency.upper())}</span></div>',
+        unsafe_allow_html=True)
 
 
 LEVEL_COLOR = {"great": "#ff6a1a", "good": "#16a34a", "": "#1478ff"}
-TOPOJSON_URL = "app/static/topojson/"   # žemėlapio kontūrai pateikiami kartu su programa
+WORLD_URLS = ["https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json",
+              "https://cdn.jsdelivr.net/npm/vega-datasets@2/data/world-110m.json"]
+STAR = "M0,-1L0.29,-0.4L0.95,-0.31L0.47,0.15L0.59,0.81L0,0.5L-0.59,0.81L-0.47,0.15L-0.95,-0.31L-0.29,-0.4Z"
 
 
-def price_map(best, currency, max_labels=30):
+@st.cache_data(ttl=30 * 24 * 3600, show_spinner=False)
+def load_world():
+    """Šalių kontūrai: parsiunčia serveris ir įdeda tiesiai į grafiką (naršyklei nieko siųstis nereikia)."""
+    for u in WORLD_URLS:
+        try:
+            r = requests.get(u, timeout=20)
+            r.raise_for_status()
+            js = r.json()
+            if "countries" in (js.get("objects") or {}):
+                return js
+        except Exception:
+            continue
+    local = pathlib.Path(__file__).parent / "static" / "topojson" / "world_110m.json"
+    if local.exists():
+        return json.loads(local.read_text(encoding="utf-8"))
+    return None
+
+
+def price_map(best, currency, max_labels=30, ground=None, focus_points=False):
     """Ryanair / Skyscanner stiliaus kainų žemėlapis. Grąžina paspaustos krypties kodą arba None."""
     pts = best.dropna(subset=["lat", "lon"]).copy()
     if pts.empty:
         box("Šioms kryptims neturime koordinačių, todėl žemėlapio parodyti negalime.")
         return None
     sym = "€" if currency == "eur" else currency.upper()
-    pts["lvl"] = pts["nuolaida"].map(deal_level)
-    pts["spalva"] = pts["lvl"].map(LEVEL_COLOR.get)
+    pts["spalva"] = pts["nuolaida"].map(lambda n: LEVEL_COLOR[deal_level(n)])
     pts["zyme"] = pts["price"].map(lambda v: f"{v:,.0f}".replace(",", " ") + f" {sym}")
     pts["datos"] = pts.apply(lambda r: short_date(r["isv"]) + (f" → {short_date(r['gr'])}" if pd.notna(r["gr"]) else ""),
                              axis=1)
-    pts["nuol"] = pts["nuolaida"].map(lambda n: f"<br><b style='color:#ff6a1a'>−{n:.0%} nuo įprastos</b>"
-                                      if n >= GOOD_DEAL else "")
+    pts["nuol"] = pts["nuolaida"].map(lambda n: f"−{n:.0%} nuo įprastos" if n >= GOOD_DEAL else "–")
     pts["persed"] = pts["persedimai"].map(lambda n: "tiesioginis" if n == 0 else f"{n} persėd.")
-    custom = pts[["destination", "miestas", "salis", "zyme", "datos", "persed", "nuol"]].values
-
-    fig = go.Figure()
-    # Taškai – visos kryptys
-    fig.add_trace(go.Scattergeo(
-        lon=pts["lon"], lat=pts["lat"], mode="markers", customdata=custom, name="Kryptys",
-        marker=dict(size=13, color=pts["spalva"], line=dict(color="#ffffff", width=2.5)),
-        hovertemplate="<b>%{customdata[1]}</b>, %{customdata[2]}<br>"
-                      "<b style='font-size:16px;color:#0066ff'>%{customdata[3]}</b> · %{customdata[5]}<br>"
-                      "%{customdata[4]}%{customdata[6]}<extra></extra>",
-    ))
-    # Kainų etiketės – pigiausios kryptys (kad žemėlapis nebūtų perkrautas)
+    cols = ["destination", "miestas", "salis", "lat", "lon", "spalva", "zyme", "datos", "nuol", "persed", "price"]
+    pts = pts[cols]
     top = pts.nsmallest(max_labels, "price")
-    fig.add_trace(go.Scattergeo(
-        lon=top["lon"], lat=top["lat"], mode="text", text=top["zyme"], textposition="top center",
-        textfont=dict(size=13, color="#071f3d", family="Source Sans Pro, Arial Black, sans-serif", weight=800,
-                      shadow="1px 1px 2px #fff, -1px -1px 2px #fff, 1px -1px 2px #fff, -1px 1px 2px #fff"),
-        hoverinfo="skip", showlegend=False,
-    ))
-    # Išvykimo oro uostai
-    org = [(places[o][0], places[o][3], places[o][4]) for o in pts["origin"].unique()
-           if o in places and places[o][3] is not None]
-    if org:
-        fig.add_trace(go.Scattergeo(
-            lon=[o[2] for o in org], lat=[o[1] for o in org], mode="markers+text", text=[o[0] for o in org],
-            textposition="bottom center", hoverinfo="skip",
-            textfont=dict(size=13, color="#061b34", weight=900,
-                          shadow="1px 1px 2px #fff, -1px -1px 2px #fff, 1px -1px 2px #fff, -1px 1px 2px #fff"),
-            marker=dict(size=17, color="#061b34", symbol="star", line=dict(color="#ffffff", width=2)),
-        ))
+    org = pd.DataFrame([{"name": places[o][0], "lat": places[o][3], "lon": places[o][4]}
+                        for o in best["origin"].unique() if o in places and places[o][3] is not None])
 
-    # Pradinis vaizdas: išvykimo vieta ir artimiausios 80 % krypčių (tolimas galima pamatyti atitolinus)
-    lat0 = org[0][1] if org else pts["lat"].median()
-    lon0 = org[0][2] if org else pts["lon"].median()
-    dist = ((pts["lat"] - lat0) ** 2 + (pts["lon"] - lon0) ** 2) ** 0.5
-    near = pts[dist <= dist.quantile(0.8)] if len(pts) > 4 else pts
-    lats = list(near["lat"]) + [lat0]
-    lons = list(near["lon"]) + [lon0]
-    pad_lat = max(4, (max(lats) - min(lats)) * 0.12)
-    pad_lon = max(6, (max(lons) - min(lons)) * 0.12)
-    fig.update_geos(
-        projection_type="mercator", resolution=50, showframe=False, showcoastlines=False,
-        showland=True, landcolor="#e7eef7", showocean=True, oceancolor="#f7fafe",
-        showcountries=True, countrycolor="#ffffff", countrywidth=1, showlakes=False,
-        lataxis_range=[max(min(lats) - pad_lat, -60), min(max(lats) + pad_lat, 80)],
-        lonaxis_range=[min(lons) - pad_lon, max(lons) + pad_lon], bgcolor="rgba(0,0,0,0)",
-    )
-    fig.update_layout(height=580, margin=dict(l=0, r=0, t=0, b=0), showlegend=False, dragmode="pan",
-                      paper_bgcolor="#f7fafe",
-                      hoverlabel=dict(bgcolor="#ffffff", bordercolor="#dbe7f5", font_size=13,
-                                      font_family="Source Sans Pro, sans-serif", font_color="#071f3d"))
+    # Mastelis: „Arti“ – išvykimo vieta ir artimiausios 80 % krypčių; „Visos“ – visos kryptys
+    lat0 = org["lat"].iloc[0] if not org.empty else pts["lat"].median()
+    lon0 = org["lon"].iloc[0] if not org.empty else pts["lon"].median()
+    if focus_points:                     # šalies paieška – rodom tik tos šalies miestus
+        lats, lons = list(pts["lat"]), list(pts["lon"])
+    else:
+        scope = st.segmented_control("Mastelis", ["🔎 Arti", "🌍 Visos kryptys"], default="🔎 Arti",
+                                     key="map_scope", label_visibility="collapsed") or "🔎 Arti"
+        view = pts
+        if scope.startswith("🔎") and len(pts) > 4:
+            dist = ((pts["lat"] - lat0) ** 2 + (pts["lon"] - lon0) ** 2) ** 0.5
+            view = pts[dist <= dist.quantile(0.8)]
+        lats, lons = list(view["lat"]) + [lat0], list(view["lon"]) + [lon0]
+    pad_lat = max(1.5 if focus_points else 3, (max(lats) - min(lats)) * 0.12)
+    pad_lon = max(2.5 if focus_points else 5, (max(lons) - min(lons)) * 0.12)
+    la0, la1 = max(min(lats) - pad_lat, -58), min(max(lats) + pad_lat, 78)
+    lo0, lo1 = max(min(lons) - pad_lon, -180), min(max(lons) + pad_lon, 180)
+    fit = {"type": "Feature", "properties": {},
+           "geometry": {"type": "MultiPoint", "coordinates": [[lo0, la0], [lo1, la1], [lo0, la1], [lo1, la0]]}}
+    proj = dict(type="mercator", fit=fit)
+
+    layers = []
+    world = load_world()
+    if world:
+        layers.append(alt.Chart(alt.Data(values=world, format=alt.DataFormat(type="topojson", feature="countries")))
+                      .mark_geoshape(fill="#e2eaf4", stroke="#ffffff", strokeWidth=0.8, clip=True))
+    if ground is not None and not ground.empty:
+        g = ground.dropna(subset=["lat", "lon"]).copy()
+        if not g.empty:
+            g["kaina"] = g.apply(lambda r: " · ".join(x for x in [
+                f"traukinys nuo {r['traukinys']:.0f} {r['valiuta']}" if pd.notna(r["traukinys"]) else "",
+                f"autobusas nuo {r['autobusas']:.0f} {r['valiuta']}" if pd.notna(r["autobusas"]) else ""] if x), axis=1)
+            layers.append(alt.Chart(g[["i", "lat", "lon", "kaina"]]).mark_point(
+                shape="diamond", filled=True, size=120, color="#9333ea", stroke="#ffffff", strokeWidth=1.5,
+                opacity=1, clip=True).encode(
+                longitude="lon:Q", latitude="lat:Q",
+                tooltip=[alt.Tooltip("i:N", title="🚆🚌 Omio"), alt.Tooltip("kaina:N", title="Kaina")]))
+    pick = alt.selection_point(fields=["destination"], name="pick", on="click")
+    layers.append(alt.Chart(pts).mark_circle(size=190, stroke="#ffffff", strokeWidth=2.5, clip=True).encode(
+        longitude="lon:Q", latitude="lat:Q", color=alt.Color("spalva:N", scale=None),
+        opacity=alt.condition(pick, alt.value(1.0), alt.value(0.35)),
+        tooltip=[alt.Tooltip("miestas:N", title="Kryptis"), alt.Tooltip("salis:N", title="Šalis"),
+                 alt.Tooltip("zyme:N", title="Kaina"), alt.Tooltip("datos:N", title="Datos"),
+                 alt.Tooltip("persed:N", title="Persėdimai"), alt.Tooltip("nuol:N", title="Nuolaida")],
+    ).add_params(pick))
+    label = dict(longitude="lon:Q", latitude="lat:Q", text="zyme:N")
+    layers.append(alt.Chart(top).mark_text(dy=-16, fontSize=13, fontWeight=800, stroke="#ffffff", strokeWidth=4,
+                                           strokeJoin="round", clip=True).encode(**label))
+    layers.append(alt.Chart(top).mark_text(dy=-16, fontSize=13, fontWeight=800, color="#071f3d",
+                                           clip=True).encode(**label))
+    if not org.empty:
+        layers.append(alt.Chart(org).mark_point(shape=STAR, filled=True, size=420, color="#061b34",
+                                                stroke="#ffffff", strokeWidth=1.5).encode(longitude="lon:Q", latitude="lat:Q"))
+        for kw in ({"stroke": "#ffffff", "strokeWidth": 4, "strokeJoin": "round"}, {"color": "#061b34"}):
+            layers.append(alt.Chart(org).mark_text(dy=20, fontSize=13, fontWeight=900, **kw).encode(
+                longitude="lon:Q", latitude="lat:Q", text="name:N"))
+
+    chart = (alt.layer(*layers).project(**proj).properties(width="container", height=480)
+             .configure_view(stroke=None, fill="#f7fafe"))
     st.markdown(
         '<div class="map-legend"><span><i style="background:#ff6a1a"></i>🔥 Puiki kaina (≥ 20 % pigiau)</span>'
         '<span><i style="background:#16a34a"></i>👍 Gera kaina (≥ 10 %)</span>'
         '<span><i style="background:#1478ff"></i>Įprasta kaina</span>'
-        '<span>★ Išvykimo oro uostas</span><span style="color:#5b6b82">Priartinti – mygtukais ＋ / − viršuje dešinėje, tempiant – judinti</span></div>',
+        + ('<span><i style="background:#9333ea;border-radius:2px"></i>🚆🚌 Traukiniu / autobusu (Omio)</span>'
+           if ground is not None and not ground.empty else '') +
+        '<span>★ Išvykimo oro uostas</span></div>',
         unsafe_allow_html=True,
     )
-    config = {"topojsonURL": TOPOJSON_URL, "scrollZoom": False, "displaylogo": False,
-              "modeBarButtonsToRemove": ["select2d", "lasso2d", "toImage"]}
-    event = st.plotly_chart(fig, config=config, on_select="rerun", selection_mode="points", key="map",
-                            width="stretch")
+    event = st.altair_chart(chart, on_select="rerun", selection_mode="pick", key="map", width="stretch")
     try:
-        for p in event.selection.points:
-            cd = p.get("customdata")
-            if cd:
-                return cd[0]
+        chosen = event.selection.get("pick") or []
+        if chosen:
+            return chosen[0].get("destination")
     except Exception:
         pass
     return None
@@ -929,10 +1074,100 @@ def live_check(key, rows, market):
     st.caption("Tikros kainos: Ignav API, 1 asmuo, ekonominė klasė. Prieš pirkdami kainą dar patikrinkite pardavėjo svetainėje.")
 
 
+# ---------- Omio: autobusai ir traukiniai (Travelpayouts duomenų failas, nemokamai) ----------
+OMIO_FEED = "https://suggest.travelpayouts.com/uaca/v1/get_data_forward?service=omio_feed_routes"
+
+
+def _num(v):
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return None
+    m = re.search(r"\d+(?:[.,]\d+)?", str(v))
+    return float(m.group(0).replace(",", ".")) if m else None
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def load_omio() -> pd.DataFrame:
+    """Omio populiarių maršrutų failas: iš kur, į kur, mažiausia autobuso ir traukinio kaina."""
+    try:
+        r = requests.get(OMIO_FEED, timeout=60)
+        r.raise_for_status()
+        raw = r.content
+    except requests.RequestException:
+        return pd.DataFrame()
+    if raw[:2] == b"PK":                                   # zip archyvas
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            raw = z.read(z.namelist()[0])
+    text = raw.decode("utf-8-sig", errors="replace").strip()
+    df = None
+    try:
+        if text[:1] in "[{":
+            js = pd.read_json(io.StringIO(text))
+            df = pd.json_normalize(js.to_dict("records")) if isinstance(js, pd.DataFrame) else None
+        elif text[:1] == "<":
+            df = pd.read_xml(io.StringIO(text))
+        else:
+            first = text.splitlines()[0]
+            sep = max([",", ";", "\t", "|"], key=first.count)
+            df = pd.read_csv(io.StringIO(text), sep=sep)
+    except Exception:
+        return pd.DataFrame()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    cols = {c.lower().strip(): c for c in df.columns}
+    pick = lambda name: df[cols[name]] if name in cols else None
+    out = pd.DataFrame({
+        "is": pick("shippinglabel"), "i": pick("text3"), "pavadinimas": pick("name"),
+        "populiarumas": pick("numeric1"), "lat": pick("numeric2"), "lon": pick("numeric3"),
+        "autobusas": pick("money2"), "traukinys": pick("money3"), "valiuta": pick("currency"),
+        "nuoroda": pick("url"), "nuotrauka": pick("imageurl"),
+    })
+    for c in ("autobusas", "traukinys", "lat", "lon", "populiarumas"):
+        out[c] = out[c].map(_num)
+    out["is_l"] = out["is"].astype(str).str.lower().str.strip()
+    out["i_l"] = out["i"].astype(str).str.lower().str.strip()
+    out["nuo"] = out[["autobusas", "traukinys"]].min(axis=1)
+    return out.dropna(subset=["nuo"])
+
+
+def omio_routes(omio: pd.DataFrame, city: str) -> pd.DataFrame:
+    if omio.empty or not city:
+        return pd.DataFrame()
+    return omio[omio["is_l"] == city.lower()].sort_values("nuo")
+
+
+def omio_price(omio: pd.DataFrame, frm: str, to: str):
+    """Pigiausias autobusas/traukinys tarp dviejų miestų (arba None)."""
+    if omio.empty or not frm or not to:
+        return None
+    m = omio[(omio["is_l"] == frm.lower()) & (omio["i_l"] == to.lower())]
+    return None if m.empty else m.sort_values("nuo").iloc[0]
+
+
+def ground_cards(rows: pd.DataFrame, limit=12):
+    cards = []
+    for _, r in rows.head(limit).iterrows():
+        cur_ = esc(r["valiuta"] or "")
+        modes = []
+        if pd.notna(r["traukinys"]):
+            modes.append(f'<span class="tag">🚆 traukinys nuo {r["traukinys"]:.0f} {cur_}</span>')
+        if pd.notna(r["autobusas"]):
+            modes.append(f'<span class="tag">🚌 autobusas nuo {r["autobusas"]:.0f} {cur_}</span>')
+        cards.append(
+            f'<a class="deal-card" href="{esc(r["nuoroda"])}" target="_blank" rel="noopener">'
+            f'<div class="deal-top"><div class="deal-flag">{"🚆" if pd.notna(r["traukinys"]) else "🚌"}</div><div>'
+            f'<div class="deal-city">{esc(r["i"])}</div><div class="deal-country">iš {esc(r["is"])} · Omio</div></div></div>'
+            f'<div class="deal-price" style="margin-top:12px">{r["nuo"]:.0f} <span>{cur_}</span></div>'
+            f'<div class="deal-tags">{"".join(modes)}</div>'
+            f'<div class="deal-cta"><div>Žiūrėti Omio ↗</div></div></a>'
+        )
+    st.markdown(f'<div class="deal-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
 # ============================================================
 # Būsena
 # ============================================================
-places, cities = load_places()
+places, cities, country_opts = load_places()
+city_label = {v: k for k, v in cities.items()}
 
 for k, v in {**FILTER_DEFAULTS, "view": VIEW_ANY, "dest_sb": ANYWHERE, "preset": "3 mėn.",
              "period": preset_range("3 mėn."), "trip": "↔ Į abi puses", "sort": "cheap",
@@ -951,16 +1186,17 @@ def _secret(name):
 
 
 token = _secret("TRAVELPAYOUTS_TOKEN")
-ignav_key = _secret("IGNAV_API_KEY")
+ignav_key = _secret("IGNAV_API_KEY") if ENABLE_IGNAV else ""
+ignav_market = "LT"
 
 with st.container(key="topbar"):
     b1, b2, b3 = st.columns([6, 1.1, 1.25], vertical_alignment="center")
     b1.markdown('<div class="brand"><div class="brand-icon">✈️</div><div>Pigūs skrydžiai</div></div>',
                 unsafe_allow_html=True)
-    with b2.popover("ℹ️ Kaip naudotis", width="stretch"):
+    with b2.popover("ℹ️ Pagalba", width="stretch"):
         st.markdown(
             "1. Pasirinkite **iš kur** ir **kada**.\n"
-            "2. **Į kur**: palikite *🌍 Bet kur* arba įrašykite miestą.\n"
+            "2. **Į kur**: *🌍 Bet kur*, **šalis** (įrašykite angliškai, pvz. *Spain · visa šalis*) arba **miestas**.\n"
             "3. Rezultatai atsinaujina **patys**.\n"
             "4. Siaurinkite filtrais virš rezultatų, žemėlapyje spauskite kainą.\n\n"
             "🔥 **Puiki kaina** – bent 20 % pigiau nei įprastai šia kryptimi, 👍 **gera** – bent 10 %.\n\n"
@@ -969,16 +1205,19 @@ with st.container(key="topbar"):
     with b3.popover("⚙️ Nustatymai", width="stretch"):
         currency = st.selectbox("Valiuta", ["eur", "usd", "pln"], format_func=str.upper)
         market = st.text_input("Rinka (market)", value="", help="Pvz. lt, pl, de. Tuščia – numatytoji.") or None
-        ignav_market = st.text_input("Ignav rinka", value="LT", max_chars=2,
-                                     help="Šalies kodas tikroms kainoms, pvz. LT, DE (EUR) arba GB (GBP).").upper() or "LT"
         if not token:
             token = st.text_input("Travelpayouts API raktas", type="password",
                                   help="Geriau įrašykite į Streamlit Secrets kaip TRAVELPAYOUTS_TOKEN")
-        if not ignav_key:
-            ignav_key = st.text_input("Ignav API raktas (nebūtina)", type="password",
-                                      help="Nemokamai 1 000 užklausų: ignav.com. Secrets: IGNAV_API_KEY")
 
-view = VIEW_ANY if ss.get("dest_sb") in (None, ANYWHERE) else VIEW_DEST
+sel_dest = ss.get("dest_sb")
+if sel_dest in (None, ANYWHERE):
+    view = VIEW_ANY
+elif sel_dest in country_opts:
+    view = VIEW_COUNTRY
+else:
+    view = VIEW_DEST
+country_cc = country_opts.get(sel_dest) if view == VIEW_COUNTRY else None
+country_name = sel_dest.split(" · visa šalis")[0] if country_cc else ""
 cur = currency
 
 # ============================================================
@@ -987,6 +1226,9 @@ cur = currency
 if view == VIEW_ANY:
     icon, title, text = ("🌍", "Kur skristi pigiausiai?",
                          "Rasime pigiausias kryptis visame pasaulyje arba pasirinktuose regionuose.")
+elif view == VIEW_COUNTRY:
+    icon, title, text = (flag(country_cc), f"{country_name}: kuris miestas pigiausias?",
+                         "Palyginsime visus šios šalies miestus ir parodysime, kur skristi pigiausia.")
 else:
     icon, title, text = ("🎯", "Kada pigiausia skristi?",
                          "Kiekvienos dienos kaina kalendoriuje, kainų lygis ir geriausios datos.")
@@ -1008,9 +1250,9 @@ with st.container(key="searchbar"):
     origin_labels = c_from.multiselect("Iš kur", list(ORIGINS), key="origins", max_selections=3,
                                        placeholder="Pasirinkite oro uostą")
     origins = [ORIGINS[o] for o in origin_labels]
-    dest_label = c_to.selectbox("Į kur", [ANYWHERE] + list(cities), key="dest_sb", on_change=_dest_changed,
-                                placeholder="Bet kur arba miestas…")
-    destination = cities.get(dest_label) if dest_label and dest_label != ANYWHERE else None
+    dest_label = c_to.selectbox("Į kur", [ANYWHERE] + list(country_opts) + list(cities), key="dest_sb",
+                                on_change=_dest_changed, placeholder="Bet kur, šalis arba miestas…")
+    destination = cities.get(dest_label) if view == VIEW_DEST else None
     period = c_when.date_input("Išvykimas nuo – iki", key="period", format="YYYY-MM-DD",
                                min_value=dt.date.today(), max_value=dt.date.today() + dt.timedelta(days=365),
                                on_change=_clear_preset)
@@ -1026,14 +1268,19 @@ with st.container(key="searchbar"):
         c_len.markdown("")
 
     regions = []
-    if view == VIEW_DEST:
-        st.container(key="everywhere").button("🌍 Grįžti į „Bet kur“", on_click=_go_anywhere)
-    else:
+    if view == VIEW_ANY:
         r0, r1 = st.columns([0.75, 6], vertical_alignment="center")
         r0.container(key="everywhere_on" if not ss["regions"] else "everywhere").button(
             "🌍 Visur", on_click=_all_regions, help="Rodyti visus regionus")
         regions = r1.pills("Regionai", REGIONS, selection_mode="multi", key="regions",
                            format_func=lambda r: f"{REGION_ICON[r]} {r}", label_visibility="collapsed") or []
+    else:
+        bcols = st.columns([1, 1, 3])
+        bcols[0].container(key="everywhere").button("🌍 Grįžti į „Bet kur“", on_click=_go_anywhere, width="stretch")
+        if view == VIEW_DEST and ss.get("back_country") in country_opts:
+            bcols[1].container(key="everywhere_back").button(
+                f"↩ Atgal į {ss['back_country'].split(' · visa šalis')[0]}", on_click=_back_to_country,
+                width="stretch")
 
 if not token:
     box('🔑 Reikalingas Travelpayouts API raktas. Įrašykite jį į Streamlit Secrets kaip <b>TRAVELPAYOUTS_TOKEN</b> '
@@ -1044,25 +1291,36 @@ if not origins:
     box("Pasirinkite bent vieną išvykimo oro uostą.")
     st.stop()
 if view == VIEW_DEST and not destination:
-    box("„Į kur“ laukelyje įrašykite miestą, pvz. <b>Barcelona</b>, arba pasirinkite <b>🌍 Bet kur</b>.")
+    box("„Į kur“ laukelyje įrašykite šalį ar miestą, pvz. <b>Spain</b> arba <b>Barcelona</b>.")
     st.stop()
 
 # ============================================================
 # Automatinė paieška (kaip Google Flights – be „Ieškoti“ mygtuko)
+# Šalies paieška naudoja tuos pačius „Bet kur“ duomenis, tik atrenka vieną šalį.
 # ============================================================
-state_key = "res_any" if view == VIEW_ANY else "res_dest"
+state_key = "res_dest" if view == VIEW_DEST else "res_any"
 months = months_between(start, end)
 direct = ss["f_stops"] == "direct"
 params = (tuple(origins), destination, tuple(months), one_way, direct, currency, market)
 res = ss.get(state_key)
 if res is None or res["params"] != params:
     df_raw, errors = collect(token, origins, destination, months, one_way, direct, currency,
-                             view == VIEW_ANY, market, places)
+                             view != VIEW_DEST, market, places)
     res = ss[state_key] = {"params": params, "df": df_raw, "errors": errors}
 
 for e in res["errors"]:
     box(f"⚠️ {esc(e)}", "warn")
 raw = res["df"]
+if view == VIEW_COUNTRY and raw is not None and not raw.empty:
+    raw = raw[raw["cc"] == country_cc]
+home = origins[0]
+home_city = places.get(home, (home,))[0]
+omio = load_omio() if ENABLE_OMIO else pd.DataFrame()
+
+if view == VIEW_COUNTRY and (raw is None or raw.empty):
+    box(f"Šiuo laikotarpiu skrydžių į {esc(country_name)} kainų neradome. Pabandykite ilgesnį laikotarpį "
+        "(pvz. <b>6 mėn.</b>) arba kitą išvykimo oro uostą.", "warn")
+    st.stop()
 
 # ============================================================
 # Filtrų juosta (Google Flights: mygtukai su iškylančiais langais)
@@ -1080,13 +1338,13 @@ active = {
 labels = {
     "stops": f"🔁 {STOPS[ss['f_stops']]}" if active["stops"] else "🔁 Persėdimai",
     "price": f"💶 iki {money(ss['f_price'], cur)}" if active["price"] else "💶 Kaina",
-    "airlines": f"🛩️ Aviakompanijos ({len(ss['f_airlines'])})" if active["airlines"] else "🛩️ Aviakompanijos",
-    "days": f"📆 {', '.join(ss['f_weekdays'])}" if active["days"] else "📆 Išvykimo dienos",
-    "hours": f"⏱ iki {ss['f_hours']} val." if active["hours"] else "⏱ Skrydžio trukmė",
+    "airlines": f"🛩️ Aviakomp. ({len(ss['f_airlines'])})" if active["airlines"] else "🛩️ Aviakompanijos",
+    "days": f"📆 {', '.join(ss['f_weekdays'])}" if active["days"] else "📆 Dienos",
+    "hours": f"⏱ iki {ss['f_hours']} val." if active["hours"] else "⏱ Trukmė",
 }
 
 with st.container(key="filterbar"):
-    cols = st.columns([1.1, 1.05, 1.3, 1.3, 1.25, 1.35, 0.85], vertical_alignment="center")
+    cols = st.columns([1.1, 1.05, 1.3, 1.1, 1.05, 1.35, 0.85], vertical_alignment="center")
 
     def chip(i, name):
         box_ = cols[i].container(key=f"chip_{'on_' if active[name] else ''}{name}")
@@ -1138,7 +1396,7 @@ if df.empty:
 # Rikiavimo skirtukai su kaina (Skyscanner)
 # ============================================================
 ordered = {k: sort_df(df, k) for k in SORTS}
-if view == VIEW_ANY:
+if view != VIEW_DEST:
     ordered = {k: v.drop_duplicates("destination") for k, v in ordered.items()}
 tab_info = {
     "cheap": money(ordered["cheap"].iloc[0]["price"], cur),
@@ -1147,10 +1405,31 @@ tab_info = {
 }
 st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
 sort = st.segmented_control("Rikiuoti", list(SORTS), key="sort", label_visibility="collapsed",
-                            format_func=lambda k: f"{SORTS[k]}  ·  {tab_info[k]}") or "cheap"
+                            format_func=lambda k: f"{SORTS[k]} · {tab_info[k]}") or "cheap"
 best = ordered[sort]
 uniq = df.drop_duplicates(["origin", "destination", "isv", "gr"])
 great = int((uniq["nuolaida"] >= GREAT_DEAL).sum())
+
+
+def map_with_pick(best_, **kw):
+    picked = price_map(best_, cur, **kw)
+    if picked is None:
+        return
+    sel = best_[best_["destination"] == picked]
+    if sel.empty:
+        return
+    c1, c2 = st.columns([1, 2.2])
+    with c1:
+        deal_cards(sel.head(1), cur, one_way, home=home, omio=omio)
+    with c2:
+        r0 = sel.iloc[0]
+        if pd.notna(r0["lat"]):
+            d0 = r0["isv"].date()
+            clim = fetch_climate(float(r0["lat"]), float(r0["lon"]), d0, d0 + dt.timedelta(days=6))
+            st.markdown(f'<div class="section-title" style="margin-top:6px">🌤️ Orai {esc(r0["miestas"])} tuo metu</div>',
+                        unsafe_allow_html=True)
+            climate_cards(clim)
+
 
 if view == VIEW_ANY:
     cheapest = df.loc[df["price"].idxmin()]
@@ -1161,36 +1440,52 @@ if view == VIEW_ANY:
         ("Rasta krypčių", str(best["destination"].nunique()), f"{best['salis'].nunique()} šalys"),
         ("Pigiausias mėnuo", month_label(m_min.idxmin()), f"nuo {money(m_min.min(), cur)}"),
         ("Didžiausia nuolaida", f"−{top_deal['nuolaida']:.0%}" if top_deal["nuolaida"] > 0 else "–",
-         f"{top_deal['miestas']} · {great} puikios kainos"),
+         f"{top_deal['miestas']} · {great} puikios"),
     ])
-    section("🗺️ Kainų žemėlapis", "Užveskite pelę ant taško – pamatysite datas, paspauskite – atsiras pasiūlymo kortelė")
-    picked = price_map(best, cur)
-    if picked is not None:
-        sel = best[best["destination"] == picked]
-        if not sel.empty:
-            c1, c2 = st.columns([1, 2.2])
-            with c1:
-                deal_cards(sel.head(1), cur, one_way)
-            with c2:
-                r0 = sel.iloc[0]
-                if pd.notna(r0["lat"]):
-                    d0 = r0["isv"].date()
-                    clim = fetch_climate(float(r0["lat"]), float(r0["lon"]), d0, d0 + dt.timedelta(days=6))
-                    st.markdown(f'<div class="section-title" style="margin-top:6px">🌤️ Orai {esc(r0["miestas"])} tuo metu</div>',
-                                unsafe_allow_html=True)
-                    climate_cards(clim)
+    section("🗺️ Kainų žemėlapis", "Paspauskite tašką – atsiras pasiūlymo kortelė ir orai")
+    ground = omio_routes(omio, home_city) if ENABLE_OMIO else pd.DataFrame()
+    map_with_pick(best, ground=ground)
     if len(regions) != 1:
         section("Regionai", "Pigiausia kaina kiekviename regione")
         region_cards(df.sort_values("price").drop_duplicates("destination"), cur)
-    section(f"Geriausi pasiūlymai · {SORTS[sort]}",
-            "Paspauskite kortelę – atsidarys Aviasales su tikslia kaina")
-    deal_cards(best.head(12), cur, one_way)
+    section(f"Geriausi pasiūlymai · {SORTS[sort]}", "Paspauskite kortelę – atsidarys Aviasales su tikslia kaina")
+    deal_cards(best.head(12), cur, one_way, home=home, omio=omio)
+    if ENABLE_OMIO and not ground.empty:
+        section(f"🚆🚌 Traukiniu ar autobusu iš {home_city}",
+                "Pigiausios Omio kainos populiariais maršrutais – kartais pigiau nei skristi")
+        ground_cards(ground)
     section("Pigiausia kaina pagal mėnesį")
     month_chart(df, cur)
     section("Visos kryptys")
     countries = sorted(c for c in best["salis"].unique() if c)
     pick = st.multiselect("Filtruoti pagal šalį", countries, placeholder="Visos šalys")
     show_table(best[best["salis"].isin(pick)] if pick else best, cur, one_way)
+
+elif view == VIEW_COUNTRY:
+    cheapest = best.sort_values("price").iloc[0]
+    m_min = df.groupby("menuo")["price"].min()
+    kpis([
+        ("Pigiausias miestas", cheapest["miestas"], money(cheapest["price"], cur)),
+        ("Rasta miestų", str(best["destination"].nunique()), f"{country_name}"),
+        ("Pigiausias mėnuo", month_label(m_min.idxmin()), f"nuo {money(m_min.min(), cur)}"),
+        ("Puikios kainos", str(great), f"≥ {GREAT_DEAL:.0%} pigiau nei įprastai"),
+    ])
+    section("🏆 Miestų palyginimas", "Pigiausia rasta kaina į kiekvieną miestą (spalva – nuolaida nuo įprastos)")
+    city_chart(best, cur)
+    section("🗺️ Žemėlapis", "Paspauskite tašką – atsiras pasiūlymo kortelė ir orai")
+    map_with_pick(best, focus_points=True)
+    section(f"Miestai · {SORTS[sort]}", "Paspauskite kortelę – atsidarys Aviasales su tikslia kaina")
+    deal_cards(best.head(12), cur, one_way, home=home, omio=omio)
+    section("📅 Kainų kalendorius pasirinktam miestui", "Pasirinkite miestą – atsidarys jo kalendorius ir geriausios datos")
+    city_opts = [c for c in best["destination"].tolist() if c in city_label][:12]
+    if city_opts:
+        st.pills("Miestas", city_opts, key="city_pick", on_change=_open_city, label_visibility="collapsed",
+                 format_func=lambda c: f"{places.get(c, (c,))[0]} · {money(best.loc[best['destination'] == c, 'price'].min(), cur)}")
+    section("Pigiausia kaina pagal mėnesį")
+    month_chart(df, cur)
+    section("Visi miestai")
+    show_table(best, cur, one_way)
+
 else:
     cheapest = df.loc[df["price"].idxmin()]
     m_min = df.groupby("menuo")["price"].min()
@@ -1203,17 +1498,14 @@ else:
         ("Puikios kainos", str(great), f"≥ {GREAT_DEAL:.0%} pigiau nei įprastai"),
     ])
     price_insight(df, cur)
-    section("✅ Tikra kaina dabar", "Patikrinkite, ar pigiausios datos vis dar tokios pigios (Ignav, tiesiogiai)")
-    if ignav_key:
+    if ENABLE_IGNAV and ignav_key:
+        section("✅ Tikra kaina dabar", "Patikrinkite, ar pigiausios datos vis dar tokios pigios (Ignav)")
         live_rows = df.sort_values("price").drop_duplicates(["isv", "gr"]).head(3)
         if st.button("🔄 Patikrinti 3 pigiausias datas", key="live_btn"):
             ss["live_for"] = (destination, tuple(live_rows["isv"].astype(str)))
         if ss.get("live_for") == (destination, tuple(live_rows["isv"].astype(str))):
             with st.spinner("Tikrinu tikras kainas…"):
                 live_check(ignav_key, live_rows, ignav_market)
-    else:
-        box("💡 Įrašykite nemokamą <b>Ignav</b> raktą (1 000 užklausų) į Secrets kaip <b>IGNAV_API_KEY</b> "
-            "arba ⚙️ Nustatymuose – čia galėsite vienu paspaudimu patikrinti tikrą šios dienos kainą.")
     section("📅 Kainų kalendorius",
             "Pigiausia kaina kiekvieną išvykimo dieną: žalia – pigu, raudona – brangu, pilka – kainų nėra")
     price_calendar(df, cur, start, end)
@@ -1222,7 +1514,7 @@ else:
         section("🌤️ Orai kelionės metu", "Vidutinė dienos / nakties temperatūra, lietingos dienos ir saulė")
         climate_cards(fetch_climate(float(dlat), float(dlon), start, end))
     section(f"Geriausios datos · {SORTS[sort]}")
-    deal_cards(best.drop_duplicates(["isv", "gr"]).head(8), cur, one_way, by_date=True)
+    deal_cards(best.drop_duplicates(["isv", "gr"]).head(8), cur, one_way, by_date=True, home=home, omio=omio)
     section("Pigiausia kaina pagal mėnesį")
     month_chart(df, cur)
     section("Visi variantai")
