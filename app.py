@@ -147,6 +147,7 @@ header[data-testid="stHeader"] * { color: #071f3d !important; }
 [data-testid="stPopoverBody"] { background: #ffffff !important; }
 .tag-wx { background: #fff7e0 !important; color: #8a5a00 !important; }
 .tag-pop { background: #eef0ff !important; color: #3b3fbf !important; }
+.tag-g { background: #e8f0fe !important; color: #1a73e8 !important; }
 .block-container { padding-top: 3.2rem; padding-left: 2rem; padding-right: 2rem; max-width: 100% !important; }
 
 /* ---------- Soninio meniu nėra ---------- */
@@ -682,11 +683,12 @@ def to_frame(rows: list[dict], places: dict) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
-    for col in ("return_at", "airline", "transfers", "link", "duration", "duration_to"):
+    for col in ("return_at", "airline", "transfers", "link", "duration", "duration_to", "saltinis"):
         if col not in df:
             df[col] = None
-    df["isv"] = pd.to_datetime(df["departure_at"], errors="coerce", utc=True).dt.tz_convert(None)
-    df["gr"] = pd.to_datetime(df["return_at"], errors="coerce", utc=True).dt.tz_convert(None)
+    # Šaltiniai grąžina skirtingus datos formatus („2027-01-16“ ir „2027-01-16T08:00:00+02:00“) – priimam abu
+    df["isv"] = pd.to_datetime(df["departure_at"], errors="coerce", utc=True, format="ISO8601").dt.tz_convert(None)
+    df["gr"] = pd.to_datetime(df["return_at"], errors="coerce", utc=True, format="ISO8601").dt.tz_convert(None)
     df["dienos"] = (df["gr"].dt.normalize() - df["isv"].dt.normalize()).dt.days
     meta = df["destination"].map(lambda c: places.get(c, (c, "", "", None, None)))
     df["miestas"] = meta.str[0]
@@ -697,6 +699,7 @@ def to_frame(rows: list[dict], places: dict) -> pd.DataFrame:
     df["regionas"] = df["cc"].map(lambda c: REGION_OF.get(c, "Kita"))
     df["menuo"] = df["isv"].dt.strftime("%Y-%m")
     df["nuoroda"] = df["link"].map(lambda l: SITE + l if isinstance(l, str) and l.startswith("/") else l)
+    df["saltinis"] = df["saltinis"].fillna("Aviasales")
     df["persedimai"] = pd.to_numeric(df["transfers"], errors="coerce").fillna(0).astype(int)
     df["trukme"] = pd.to_numeric(df["duration_to"], errors="coerce").fillna(
         pd.to_numeric(df["duration"], errors="coerce"))
@@ -759,7 +762,8 @@ def sort_df(df, how) -> pd.DataFrame:
     return df.sort_values(["price", "trukme"], na_position="last")
 
 
-def collect(token, origins, destination, months, one_way, direct, currency, unique, market, places):
+def collect(token, origins, destination, months, one_way, direct, currency, unique, market, places,
+            gkey=None, gmonth="0", gdur="2"):
     rows, errors = [], []
     jobs = [(o, m) for o in origins for m in months]
     bar = st.progress(0.0, text="Ieškau kainų…")
@@ -784,6 +788,20 @@ def collect(token, origins, destination, months, one_way, direct, currency, uniq
                     rows += extra
                 except ApiError:
                     pass
+    if gkey:     # Google Flights – papildomos kryptys ir datos, kurių nėra Aviasales talpykloje
+        _, c2a = load_airports()
+        bar.progress(1.0, text="Tikrinu Google Flights…")
+        for o in origins:
+            try:
+                if unique:
+                    rows += google_explore(gkey, o, None, one_way, direct, currency, gmonth, gdur)
+                elif destination:
+                    have = sum(1 for r in rows if r.get("destination") == destination and r.get("origin") == o)
+                    if have < 5:   # taupom 250 paieškų: krypčiai kreipiamės tik kai Aviasales randa mažai
+                        rows += google_explore(gkey, o, c2a.get(destination, destination), one_way, direct,
+                                               currency, gmonth, gdur)
+            except ApiError as e:
+                errors.append(str(e))
     bar.empty()
     return to_frame(rows, places), list(dict.fromkeys(errors))
 
@@ -826,6 +844,8 @@ def deal_cards(df, currency, one_way, by_date=False, home=None, omio=None, wx=No
             tags.append(f'<span class="tag">⏱ {hours(r["trukme"])}</span>')
         if isinstance(r["airline"], str) and r["airline"]:
             tags.append(f'<span class="tag">{esc(r["airline"])}</span>')
+        if r.get("saltinis") == "Google":
+            tags.append('<span class="tag tag-g">G Google Flights</span>')
         if wx is not None:
             w = wx.get((r["destination"], r["menuo"]))
             if w:
@@ -854,7 +874,7 @@ def deal_cards(df, currency, one_way, by_date=False, home=None, omio=None, wx=No
             f'<div class="deal-route">{esc(r["origin"])} → {esc(r["destination"])}</div>'
             f'<div class="deal-price">{price} <span>{esc(currency.upper())}</span></div>{usual}'
             f'<div class="deal-dates">{dates}</div><div class="deal-tags">{"".join(tags)}</div>'
-            f'<div class="deal-cta"><div>Tikrinti kainą ↗</div></div></a>'
+            f'<div class="deal-cta"><div>{"Žiūrėti Google Flights ↗" if r.get("saltinis") == "Google" else "Tikrinti kainą ↗"}</div></div></a>'
         )
     st.markdown(f'<div class="deal-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
 
@@ -1256,6 +1276,86 @@ def live_check(key, rows, market):
     st.caption("Tikros kainos: Ignav API, 1 asmuo, ekonominė klasė. Prieš pirkdami kainą dar patikrinkite pardavėjo svetainėje.")
 
 
+# ---------- Google Flights (per SerpApi „Google Travel Explore“, 250 nemokamų paieškų / mėn.) ----------
+SERPAPI = "https://serpapi.com/search.json"
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+def load_airports() -> tuple[dict, dict]:
+    """Oro uostas -> miesto kodas; miestas -> pagrindinis oro uostas (Google naudoja oro uostų kodus)."""
+    a2c, c2a = {}, {}
+    try:
+        for p in requests.get(f"{API}/data/en/airports.json", timeout=25).json():
+            code, city = p.get("code"), p.get("city_code")
+            if not code or not city:
+                continue
+            a2c[code] = city
+            if p.get("flightable", True) and p.get("iata_type", "airport") == "airport":
+                c2a.setdefault(city, code)
+    except (requests.RequestException, ValueError):
+        pass
+    return a2c, c2a
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def serp_left(key) -> int | None:
+    """Kiek nemokamų Google paieškų liko šį mėnesį (ši užklausa pati kvotos nenaudoja)."""
+    try:
+        js = requests.get("https://serpapi.com/account.json", params={"api_key": key}, timeout=15).json()
+        v = js.get("total_searches_left", js.get("plan_searches_left"))
+        return int(v) if v is not None else None
+    except (requests.RequestException, ValueError, TypeError):
+        return None
+
+
+def _travel_duration(days) -> str:
+    lo, hi = days
+    mid = (lo + hi) / 2
+    return "1" if mid <= 4 else "2" if mid <= 10 else "3"
+
+
+def _month_param(start: dt.date, end: dt.date) -> str:
+    return str(start.month) if (start.year, start.month) == (end.year, end.month) else "0"
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner=False)
+def google_explore(key, origin, arrival, one_way, direct, currency, month, duration) -> list[dict]:
+    """Google Travel Explore: kryptys (arba konkrečios krypties pigiausios datos) su kainomis."""
+    params = {"engine": "google_travel_explore", "api_key": key, "departure_id": origin, "currency": currency.upper(),
+              "hl": "en", "gl": "lt", "type": "2" if one_way else "1", "month": month, "travel_duration": duration}
+    if arrival:
+        params["arrival_id"] = arrival
+    if direct:
+        params["stops"] = "1"
+    try:
+        r = requests.get(SERPAPI, params=params, timeout=60)
+        js = r.json()
+    except (requests.RequestException, ValueError) as e:
+        raise ApiError(f"Google (SerpApi): {e}") from e
+    if not r.ok or js.get("error"):
+        raise ApiError(f"Google (SerpApi): {js.get('error') or r.status_code}")
+    a2c, _ = load_airports()
+    out = []
+    for d in js.get("destinations") or []:
+        ap = (d.get("destination_airport") or {}).get("code")
+        price = d.get("flight_price")
+        if not ap or price is None or not d.get("start_date"):
+            continue
+        out.append({"origin": origin, "destination": a2c.get(ap, ap), "price": price,
+                    "departure_at": d.get("start_date"), "return_at": None if one_way else d.get("end_date"),
+                    "transfers": d.get("number_of_stops"), "airline": d.get("airline_code") or d.get("airline"),
+                    "duration": d.get("flight_duration"), "link": d.get("link"), "saltinis": "Google"})
+    if arrival and js.get("start_date"):          # konkreti kryptis – pigiausios datos ir skrydžiai
+        fl = sorted((f for f in js.get("flights") or [] if f.get("price") is not None), key=lambda f: f["price"])
+        if fl:
+            f = fl[0]
+            out.append({"origin": origin, "destination": a2c.get(arrival, arrival), "price": f["price"],
+                        "departure_at": js.get("start_date"), "return_at": None if one_way else js.get("end_date"),
+                        "transfers": f.get("number_of_stops"), "airline": f.get("airline_code") or f.get("airline"),
+                        "duration": f.get("duration"), "link": js.get("google_flights_link"), "saltinis": "Google"})
+    return out
+
+
 # ---------- Omio: autobusai ir traukiniai (Travelpayouts duomenų failas, nemokamai) ----------
 OMIO_FEED = "https://suggest.travelpayouts.com/uaca/v1/get_data_forward?service=omio_feed_routes"
 
@@ -1369,6 +1469,7 @@ def _secret(name):
 
 token = _secret("TRAVELPAYOUTS_TOKEN")
 ignav_key = _secret("IGNAV_API_KEY") if ENABLE_IGNAV else ""
+serp_key = _secret("SERPAPI_KEY")
 ignav_market = "LT"
 
 with st.container(key="topbar"):
@@ -1391,6 +1492,16 @@ with st.container(key="topbar"):
         if not token:
             token = st.text_input("Travelpayouts API raktas", type="password",
                                   help="Geriau įrašykite į Streamlit Secrets kaip TRAVELPAYOUTS_TOKEN")
+        if not serp_key:
+            serp_key = st.text_input("Google Flights (SerpApi) raktas", type="password",
+                                     help="Nemokamai 250 paieškų / mėn.: serpapi.com. Secrets: SERPAPI_KEY")
+        left = serp_left(serp_key) if serp_key else None
+        if left is not None:
+            st.caption(f"Google Flights: liko **{left}** nemokamų paieškų šį mėnesį.")
+        use_google = st.toggle("Ieškoti ir Google Flights", value=bool(serp_key) and (left is None or left > 0),
+                               disabled=not serp_key or left == 0,
+                               help="Papildomai ieško Google Flights. Viena paieška ≈ 1 iš 250 nemokamų per mėnesį; "
+                                    "rezultatai saugomi 12 val., todėl kartojant paiešką kvota nenaudojama.")
 
 sel_dest = ss.get("dest_sb")
 if sel_dest in (None, ANYWHERE):
@@ -1493,11 +1604,13 @@ if view == VIEW_DEST and not destination:
 state_key = "res_dest" if view == VIEW_DEST else "res_any"
 months = months_between(start, end)
 direct = ss["f_stops"] == "direct"
-params = (tuple(origins), destination, tuple(months), one_way, direct, currency, market)
+gkey = serp_key if (serp_key and use_google) else None
+gmonth, gdur = _month_param(start, end), _travel_duration(days if not one_way else (7, 7))
+params = (tuple(origins), destination, tuple(months), one_way, direct, currency, market, bool(gkey), gmonth, gdur)
 res = ss.get(state_key)
 if res is None or res["params"] != params:
     df_raw, errors = collect(token, origins, destination, months, one_way, direct, currency,
-                             view != VIEW_DEST, market, places)
+                             view != VIEW_DEST, market, places, gkey=gkey, gmonth=gmonth, gdur=gdur)
     res = ss[state_key] = {"params": params, "df": df_raw, "errors": errors}
 
 for e in res["errors"]:
